@@ -1,0 +1,105 @@
+openapi: 3.1.0
+info:
+  title: MaintainerOS API
+  version: 1.0.0
+  license:
+    name: Apache-2.0
+paths:
+  /health:
+    get:
+      summary: Liveness check
+      responses:
+        '200': { description: Service is alive }
+  /ready:
+    get:
+      summary: Readiness check
+      responses:
+        '200': { description: Service is ready }
+  /api/webhooks/github:
+    post:
+      summary: Receive HMAC-SHA256 verified GitHub webhooks
+      responses:
+        '200': { description: Processed or duplicate ignored }
+        '401': { description: Invalid signature }
+  /api/v1/me:
+    get:
+      summary: Current authenticated user and GitHub connection status
+      responses:
+        '200': { description: Profile payload }
+  /api/v1/overview:
+    get:
+      summary: Dashboard summary KPIs, attention items, and recent syncs
+      responses:
+        '200': { description: Overview payload }
+  /api/v1/repositories:
+    get:
+      summary: List connected repositories
+      responses:
+        '200': { description: Repository array }
+    post:
+      summary: Import and sync a GitHub repository (owner/repo)
+      responses:
+        '201': { description: Imported and synced }
+  /api/v1/repositories/{id}/sync:
+    post:
+      summary: Manually synchronize a connected repository
+      responses:
+        '200': { description: Sync result }
+  /api/v1/issues:
+    get:
+      summary: List triaged issues with filtering
+      responses:
+        '200': { description: Issue array }
+  /api/v1/issues/{id}/approve-labels:
+    post:
+      summary: Approve recommended labels for an issue
+      responses:
+        '200': { description: Updated issue }
+  /api/v1/issues/{id}/summarize:
+    post:
+      summary: Generate deterministic or opt-in external AI issue summary
+      responses:
+        '200': { description: Issue summary }
+  /api/v1/pull-requests:
+    get:
+      summary: List pull requests with risk and CI analysis
+      responses:
+        '200': { description: Pull request array }
+  /api/v1/contributors:
+    get:
+      summary: Contributor directory and beginner-friendly issues
+      responses:
+        '200': { description: Contributors payload }
+  /api/v1/analytics:
+    get:
+      summary: Repository health metrics, chart series, and CSV export
+      responses:
+        '200': { description: Analytics payload }
+  /api/v1/releases:
+    get:
+      summary: Synced releases and merged PRs for drafting notes
+      responses:
+        '200': { description: Releases payload }
+  /api/v1/automations:
+    get:
+      summary: Automation rules and execution history
+      responses:
+        '200': { description: Automations payload }
+    post:
+      summary: Create automation rule
+      responses:
+        '201': { description: Created rule }
+  /api/v1/notifications:
+    get:
+      summary: Deduplicated in-app notifications
+      responses:
+        '200': { description: Notifications payload }
+  /api/v1/settings:
+    get:
+      summary: AI provider config, notification prefs, and audit logs
+      responses:
+        '200': { description: Settings payload }
+    patch:
+      summary: Update AI consent or notification preferences
+      responses:
+        '200': { description: Updated }

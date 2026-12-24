@@ -1,0 +1,6 @@
+{
+  "name": "MaintainerOS",
+  "description": "Open Source. Less Maintenance. Repository intelligence, issue triage, pull request insights, contributor analytics, release management, and safe automations for GitHub maintainers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
