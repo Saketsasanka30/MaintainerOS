@@ -30,6 +30,7 @@ export function RepositoriesView({
   const [syncingId, setSyncingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [confirmDisconnectId, setConfirmDisconnectId] = useState<number | null>(null);
   const [ghBrowseList, setGhBrowseList] = useState<
     Array<{ id: number; fullName: string; description: string; language: string | null; starsCount: number; isPrivate: boolean }>
   >([]);
@@ -262,14 +263,36 @@ export function RepositoriesView({
                     <RefreshCw className={`h-3.5 w-3.5 ${syncingId === repo.id ? 'animate-spin' : ''}`} aria-hidden="true" />
                     <span>{syncingId === repo.id ? 'Syncing' : 'Sync'}</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDisconnect(repo.id, repo.fullName)}
-                    aria-label={`Disconnect ${repo.fullName}`}
-                    className="rounded-md border border-[#1E2638] p-1.5 text-[#93A0B8] hover:border-rose-500/50 hover:text-rose-400 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
+                  {confirmDisconnectId === repo.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setConfirmDisconnectId(null);
+                          await handleDisconnect(repo.id, repo.fullName);
+                        }}
+                        className="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-500 cursor-pointer"
+                      >
+                        Disconnect
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDisconnectId(null)}
+                        className="text-xs text-[#93A0B8] hover:text-[#E6EBF5] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDisconnectId(repo.id)}
+                      aria-label={`Disconnect ${repo.fullName}`}
+                      className="rounded-md border border-[#1E2638] p-1.5 text-[#93A0B8] hover:border-rose-500/50 hover:text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

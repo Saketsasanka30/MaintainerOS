@@ -9,6 +9,93 @@ import {
   releases,
 } from '../../db/schema.ts';
 
+export interface AutomationRuleEvaluationInput {
+  triggerEvent: string;
+  dryRun: boolean;
+  repoFullName: string;
+  issues: Array<{
+    githubNumber: number;
+    title: string;
+    state: string;
+    recommendedLabelsJson: string[] | null;
+    labelsApproved: boolean;
+    isStale: boolean;
+  }>;
+  pullRequests: Array<{
+    githubNumber: number;
+    title: string;
+    state: string;
+    draft: boolean;
+    riskLevel: string;
+  }>;
+  releases: Array<{
+    tagName: string;
+  }>;
+}
+
+export interface AutomationRuleEvaluationResult {
+  matchedCount: number;
+  summary: string;
+  sampleItems: string[];
+  wouldNotify: boolean;
+}
+
+/**
+ * Pure automation rule evaluator used by both live/dry-run execution and unit tests.
+ */
+export function evaluateAutomationRule(
+  input: AutomationRuleEvaluationInput,
+): AutomationRuleEvaluationResult {
+  const { triggerEvent, dryRun, repoFullName } = input;
+  const prefix = dryRun ? '[Dry run] ' : '';
+  let matchedCount = 0;
+  let summary = '';
+  const sampleItems: string[] = [];
+
+  if (triggerEvent === 'issue.opened' || triggerEvent === 'issue.label_recommendation') {
+    const openUnlabeled = input.issues.filter(
+      (i) => i.state === 'open' && (i.recommendedLabelsJson?.length ?? 0) > 0 && !i.labelsApproved,
+    );
+    matchedCount = openUnlabeled.length;
+    sampleItems.push(...openUnlabeled.slice(0, 5).map((i) => `#${i.githubNumber}: ${i.title}`));
+    summary = `${prefix}Found ${matchedCount} open issue(s) with recommended labels in ${repoFullName}.`;
+  } else if (triggerEvent === 'issue.stale') {
+    const stale = input.issues.filter((i) => i.state === 'open' && i.isStale);
+    matchedCount = stale.length;
+    sampleItems.push(...stale.slice(0, 5).map((i) => `#${i.githubNumber}: ${i.title}`));
+    summary = `${prefix}Identified ${matchedCount} stale open issue(s) in ${repoFullName}.`;
+  } else if (triggerEvent === 'pr.needs_review') {
+    const pending = input.pullRequests.filter((p) => p.state === 'open' && !p.draft);
+    matchedCount = pending.length;
+    sampleItems.push(...pending.slice(0, 5).map((p) => `#${p.githubNumber}: ${p.title}`));
+    summary = `${prefix}Found ${matchedCount} open non-draft PR(s) awaiting review in ${repoFullName}.`;
+  } else if (triggerEvent === 'pr.risk_alert') {
+    const risky = input.pullRequests.filter((p) => p.state === 'open' && p.riskLevel === 'high');
+    matchedCount = risky.length;
+    sampleItems.push(...risky.slice(0, 5).map((p) => `#${p.githubNumber}: ${p.title}`));
+    summary = `${prefix}Detected ${matchedCount} high-risk pull request(s) in ${repoFullName}.`;
+  } else if (triggerEvent === 'release.checklist') {
+    const latest = input.releases[0];
+    matchedCount = latest ? 1 : 0;
+    if (latest) sampleItems.push(latest.tagName);
+    summary = `${prefix}${
+      latest
+        ? `Prepared checklist reminder for release ${latest.tagName} in ${repoFullName}.`
+        : `No published releases found yet for ${repoFullName}.`
+    }`;
+  } else {
+    matchedCount = input.issues.filter((i) => i.state === 'open').length;
+    summary = `${prefix}Evaluated ${matchedCount} open items in ${repoFullName}.`;
+  }
+
+  return {
+    matchedCount,
+    summary,
+    sampleItems,
+    wouldNotify: matchedCount > 0 && !dryRun,
+  };
+}
+
 export async function runAutomationsForRepository(
   userId: number,
   repositoryId: number,
@@ -37,54 +124,27 @@ export async function runAutomationsForRepository(
   let executed = 0;
 
   for (const rule of relevantRules) {
-    let matchedCount = 0;
-    let summary = '';
-    const sampleItems: string[] = [];
-
-    if (rule.triggerEvent === 'issue.opened' || rule.triggerEvent === 'issue.label_recommendation') {
-      const openUnlabeled = repoIssues.filter(
-        (i) => i.state === 'open' && (i.recommendedLabelsJson?.length ?? 0) > 0 && !i.labelsApproved,
-      );
-      matchedCount = openUnlabeled.length;
-      sampleItems.push(...openUnlabeled.slice(0, 5).map((i) => `#${i.githubNumber}: ${i.title}`));
-      summary = `${rule.dryRun ? '[Dry run] ' : ''}Found ${matchedCount} open issue(s) with recommended labels in ${repoFullName}.`;
-    } else if (rule.triggerEvent === 'issue.stale') {
-      const stale = repoIssues.filter((i) => i.state === 'open' && i.isStale);
-      matchedCount = stale.length;
-      sampleItems.push(...stale.slice(0, 5).map((i) => `#${i.githubNumber}: ${i.title}`));
-      summary = `${rule.dryRun ? '[Dry run] ' : ''}Identified ${matchedCount} stale open issue(s) in ${repoFullName}.`;
-    } else if (rule.triggerEvent === 'pr.needs_review') {
-      const pending = repoPrs.filter((p) => p.state === 'open' && !p.draft);
-      matchedCount = pending.length;
-      sampleItems.push(...pending.slice(0, 5).map((p) => `#${p.githubNumber}: ${p.title}`));
-      summary = `${rule.dryRun ? '[Dry run] ' : ''}Found ${matchedCount} open non-draft PR(s) awaiting review in ${repoFullName}.`;
-    } else if (rule.triggerEvent === 'pr.risk_alert') {
-      const risky = repoPrs.filter((p) => p.state === 'open' && p.riskLevel === 'high');
-      matchedCount = risky.length;
-      sampleItems.push(...risky.slice(0, 5).map((p) => `#${p.githubNumber}: ${p.title}`));
-      summary = `${rule.dryRun ? '[Dry run] ' : ''}Detected ${matchedCount} high-risk pull request(s) in ${repoFullName}.`;
-    } else if (rule.triggerEvent === 'release.checklist') {
-      const latest = repoReleases[0];
-      matchedCount = latest ? 1 : 0;
-      if (latest) sampleItems.push(latest.tagName);
-      summary = `${rule.dryRun ? '[Dry run] ' : ''}${
-        latest
-          ? `Prepared checklist reminder for release ${latest.tagName} in ${repoFullName}.`
-          : `No published releases found yet for ${repoFullName}.`
-      }`;
-    } else {
-      matchedCount = repoIssues.filter((i) => i.state === 'open').length;
-      summary = `${rule.dryRun ? '[Dry run] ' : ''}Evaluated ${matchedCount} open items in ${repoFullName}.`;
-    }
+    const evaluation = evaluateAutomationRule({
+      triggerEvent: rule.triggerEvent,
+      dryRun: rule.dryRun,
+      repoFullName,
+      issues: repoIssues,
+      pullRequests: repoPrs,
+      releases: repoReleases,
+    });
 
     await db.insert(automationExecutions).values({
       automationId: rule.id,
       repositoryId,
       status: 'success',
       dryRun: rule.dryRun,
-      summary,
-      matchedCount,
-      detailsJson: { trigger: rule.triggerEvent, sampleItems, repository: repoFullName },
+      summary: evaluation.summary,
+      matchedCount: evaluation.matchedCount,
+      detailsJson: {
+        trigger: rule.triggerEvent,
+        sampleItems: evaluation.sampleItems,
+        repository: repoFullName,
+      },
     });
 
     await db
@@ -96,7 +156,7 @@ export async function runAutomationsForRepository(
       })
       .where(eq(automations.id, rule.id));
 
-    if (matchedCount > 0 && !rule.dryRun) {
+    if (evaluation.wouldNotify) {
       const dayBucket = new Date().toISOString().slice(0, 10);
       const dedupeKey = `auto-${rule.id}-${repositoryId}-${dayBucket}`;
       await db
@@ -111,7 +171,7 @@ export async function runAutomationsForRepository(
               : 'issue',
           severity: rule.triggerEvent === 'pr.risk_alert' ? 'warning' : 'info',
           title: `${rule.name} (${repoFullName})`,
-          message: summary,
+          message: evaluation.summary,
           dedupeKey,
         })
         .onConflictDoNothing({ target: notifications.dedupeKey });

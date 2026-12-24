@@ -121,7 +121,34 @@ const DEFAULT_REVIEW_RULES: ReviewRulesConfig = {
   riskyPaths: ['.github/workflows', 'migrations/', 'prisma/', 'auth', 'security', 'package-lock.json', 'bun.lock'],
 };
 
+export class SyncInProgressError extends Error {
+  status = 409;
+  constructor(repoId: number) {
+    super(`A synchronization is already running for repository #${repoId}.`);
+    this.name = 'SyncInProgressError';
+  }
+}
+
+const activeRepoSyncs = new Set<number>();
+
 export async function syncRepositoryFromGitHub(
+  repoId: number,
+  userId: number,
+  token: string | null,
+  triggerType: 'manual' | 'import' | 'webhook' = 'manual',
+) {
+  if (activeRepoSyncs.has(repoId)) {
+    throw new SyncInProgressError(repoId);
+  }
+  activeRepoSyncs.add(repoId);
+  try {
+    return await executeRepositorySync(repoId, userId, token, triggerType);
+  } finally {
+    activeRepoSyncs.delete(repoId);
+  }
+}
+
+async function executeRepositorySync(
   repoId: number,
   userId: number,
   token: string | null,

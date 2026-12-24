@@ -6,7 +6,7 @@ import cookieParser from 'cookie-parser';
 import { and, count, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
-import { db } from './src/db/index.ts';
+import { checkDatabaseHealth, closePool, db } from './src/db/index.ts';
 import {
   aiProviderConfigs,
   auditLogs,
@@ -29,21 +29,24 @@ import {
   GITHUB_STATE_COOKIE,
   consumeOAuthState,
   createOAuthState,
-  deleteGitHubSession,
-  getGitHubSession,
   getRedirectUri,
   isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
-  saveGitHubSession,
   verifyGitHubWebhookSignature,
 } from './src/server/oauthHelpers.ts';
+import {
+  deletePersistentGitHubSession,
+  getPersistentGitHubSession,
+  getSessionStorageMode,
+  savePersistentGitHubSession,
+} from './src/server/sessionStore.ts';
 import {
   GitHubApiError,
   githubFetch,
   sanitizeExternalUrl,
   validateRepoFullName,
 } from './src/server/github/client.ts';
-import { syncRepositoryFromGitHub } from './src/server/github/sync.ts';
+import { SyncInProgressError, syncRepositoryFromGitHub } from './src/server/github/sync.ts';
 import {
   HEALTH_METRIC_DEFINITIONS,
   computeHoursAverage,
@@ -56,6 +59,7 @@ import {
   type AiProviderId,
 } from './src/server/intelligence/ai.ts';
 import { runAutomationsForRepository } from './src/server/intelligence/automations.ts';
+import { logEvent } from './src/server/logger.ts';
 import { createRateLimiter, parseWebhookPayload } from './src/server/security.ts';
 
 dotenv.config();
@@ -68,10 +72,30 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(cookieParser());
 
-// Basic security headers without breaking AI Studio iframe embedding
+// Security headers compatible with AI Studio iframe embedding & OAuth popups
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  next();
+});
+
+// Structured request logging for API calls (sensitive headers/tokens never logged)
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/')) {
+    next();
+    return;
+  }
+  const startedAt = Date.now();
+  res.on('finish', () => {
+    logEvent(res.statusCode >= 500 ? 'error' : 'info', 'http_request', {
+      method: req.method,
+      path: req.path,
+      status: res.statusCode,
+      durationMs: Date.now() - startedAt,
+    });
+  });
   next();
 });
 
@@ -88,8 +112,18 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'MaintainerOS' });
 });
 
-app.get('/ready', (_req, res) => {
-  res.json({ status: 'ready', service: 'MaintainerOS' });
+app.get('/ready', async (_req, res) => {
+  const dbReady = await checkDatabaseHealth(3_000);
+  if (!dbReady) {
+    res.status(503).json({ status: 'not_ready', service: 'MaintainerOS', database: 'unreachable' });
+    return;
+  }
+  res.json({
+    status: 'ready',
+    service: 'MaintainerOS',
+    database: 'ok',
+    sessionStorageMode: getSessionStorageMode(),
+  });
 });
 
 // GitHub Webhook handler (raw body required for HMAC-SHA256 verification)
@@ -290,7 +324,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     });
 
     const sessionId = crypto.randomBytes(32).toString('hex');
-    saveGitHubSession(sessionId, {
+    await savePersistentGitHubSession(sessionId, {
       accessToken: tokenData.access_token,
       githubLogin: ghUserRes.data.login,
       githubAvatarUrl: sanitizeExternalUrl(ghUserRes.data.avatar_url),
@@ -303,32 +337,42 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     });
     res.type('html').send(renderOAuthCallbackHtml(true));
   } catch (err) {
-    console.error('GitHub OAuth callback error:', err);
+    logEvent('error', 'github_oauth.callback_failed', {
+      error: err instanceof Error ? err.message : 'oauth_error',
+    });
     res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'Token exchange failed'));
   }
 });
 
-app.get('/api/auth/status', (req, res) => {
-  const sid = req.cookies?.[GITHUB_SESSION_COOKIE] as string | undefined;
-  const ghSession = getGitHubSession(sid);
-  res.json({
-    connected: Boolean(ghSession),
-    oauthConfigured: Boolean(process.env['GITHUB_CLIENT_ID'] && process.env['GITHUB_CLIENT_SECRET']),
-    webhookConfigured: Boolean(process.env['GITHUB_WEBHOOK_SECRET']),
-    githubLogin: ghSession?.githubLogin ?? null,
-    githubAvatarUrl: ghSession?.githubAvatarUrl ?? null,
-    scope: ghSession?.scope ?? null,
-    redirectUri: getRedirectUri('/auth/callback'),
-  });
+app.get('/api/auth/status', async (req, res) => {
+  try {
+    const sid = req.cookies?.[GITHUB_SESSION_COOKIE] as string | undefined;
+    const ghSession = await getPersistentGitHubSession(sid);
+    res.json({
+      connected: Boolean(ghSession),
+      oauthConfigured: Boolean(process.env['GITHUB_CLIENT_ID'] && process.env['GITHUB_CLIENT_SECRET']),
+      webhookConfigured: Boolean(process.env['GITHUB_WEBHOOK_SECRET']),
+      githubLogin: ghSession?.githubLogin ?? null,
+      githubAvatarUrl: ghSession?.githubAvatarUrl ?? null,
+      scope: ghSession?.scope ?? null,
+      redirectUri: getRedirectUri('/auth/callback'),
+      sessionStorageMode: getSessionStorageMode(),
+    });
+  } catch (err) {
+    logEvent('error', 'auth_status.failed', {
+      error: err instanceof Error ? err.message : 'status_error',
+    });
+    res.status(500).json({ error: 'Failed to check GitHub session status.' });
+  }
 });
 
-app.post('/api/auth/logout', (req, res) => {
+app.post('/api/auth/logout', async (req, res) => {
   if (!isAllowedRequestOrigin(req.headers.origin)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
   const sid = req.cookies?.[GITHUB_SESSION_COOKIE] as string | undefined;
-  deleteGitHubSession(sid);
+  await deletePersistentGitHubSession(sid);
   res.clearCookie(GITHUB_SESSION_COOKIE, BASE_COOKIE_OPTIONS);
   res.json({ ok: true });
 });
@@ -341,9 +385,9 @@ async function resolveDbUser(req: AuthRequest) {
   return getOrCreateUser(uid, email, name);
 }
 
-function getRequestGitHubToken(req: Request): string | null {
+async function getRequestGitHubToken(req: Request): Promise<string | null> {
   const sid = req.cookies?.[GITHUB_SESSION_COOKIE] as string | undefined;
-  return getGitHubSession(sid)?.accessToken ?? null;
+  return (await getPersistentGitHubSession(sid))?.accessToken ?? null;
 }
 
 // --- Authenticated MaintainerOS v1 API ---
@@ -354,7 +398,7 @@ apiV1.get('/me', async (req: AuthRequest, res) => {
   try {
     const user = await resolveDbUser(req);
     const sid = req.cookies?.[GITHUB_SESSION_COOKIE] as string | undefined;
-    const ghSession = getGitHubSession(sid);
+    const ghSession = await getPersistentGitHubSession(sid);
     res.json({
       user: {
         id: user.id,
@@ -372,6 +416,7 @@ apiV1.get('/me', async (req: AuthRequest, res) => {
         avatarUrl: ghSession?.githubAvatarUrl ?? null,
         scope: ghSession?.scope ?? null,
         redirectUri: getRedirectUri('/auth/callback'),
+        sessionStorageMode: getSessionStorageMode(),
       },
     });
   } catch (err) {
@@ -382,7 +427,7 @@ apiV1.get('/me', async (req: AuthRequest, res) => {
 
 // Browse authenticated user's GitHub repositories
 apiV1.get('/github/repos', async (req: AuthRequest, res) => {
-  const token = getRequestGitHubToken(req);
+  const token = await getRequestGitHubToken(req);
   if (!token) {
     res.status(401).json({ error: 'Connect your GitHub account to browse your repositories.' });
     return;
@@ -589,7 +634,7 @@ apiV1.post('/repositories', mutationRateLimit, async (req: AuthRequest, res) => 
       repoRecord = created;
     }
 
-    const token = getRequestGitHubToken(req);
+    const token = await getRequestGitHubToken(req);
     const syncResult = await syncRepositoryFromGitHub(repoRecord.id, user.id, token, 'import');
     await recordAuditLog(user.id, 'repository.import', 'repository', String(repoRecord.id), {
       fullName: normalized.fullName,
@@ -602,6 +647,10 @@ apiV1.post('/repositories', mutationRateLimit, async (req: AuthRequest, res) => 
 
     res.status(201).json({ repository: updatedRepo, sync: syncResult });
   } catch (err) {
+    if (err instanceof SyncInProgressError) {
+      res.status(409).json({ error: err.message });
+      return;
+    }
     const status = err instanceof GitHubApiError ? (err.status === 404 ? 404 : err.status === 429 ? 429 : 502) : 500;
     const message =
       err instanceof Error ? err.message : 'Unable to import repository from GitHub.';
@@ -660,7 +709,7 @@ apiV1.post('/repositories/:id/sync', mutationRateLimit, async (req: AuthRequest,
   }
   try {
     const user = await resolveDbUser(req);
-    const token = getRequestGitHubToken(req);
+    const token = await getRequestGitHubToken(req);
     const result = await syncRepositoryFromGitHub(id, user.id, token, 'manual');
     await recordAuditLog(user.id, 'repository.sync', 'repository', String(id), result);
     const [updatedRepo] = await db
@@ -669,6 +718,10 @@ apiV1.post('/repositories/:id/sync', mutationRateLimit, async (req: AuthRequest,
       .where(and(eq(repositories.id, id), eq(repositories.userId, user.id)));
     res.json({ repository: updatedRepo, sync: result });
   } catch (err) {
+    if (err instanceof SyncInProgressError) {
+      res.status(409).json({ error: err.message });
+      return;
+    }
     const status = err instanceof GitHubApiError ? err.status : 500;
     res.status(status).json({ error: err instanceof Error ? err.message : 'Sync failed.' });
   }
@@ -818,7 +871,7 @@ apiV1.post('/issues/:id/approve-labels', mutationRateLimit, async (req: AuthRequ
 
     const recommended = row.issue.recommendedLabelsJson ?? [];
     let appliedToGitHub = false;
-    const token = getRequestGitHubToken(req);
+    const token = await getRequestGitHubToken(req);
 
     if (token && recommended.length > 0) {
       try {
@@ -1660,7 +1713,7 @@ apiV1.delete('/account', mutationRateLimit, async (req: AuthRequest, res) => {
     const user = await resolveDbUser(req);
     await db.delete(users).where(eq(users.id, user.id));
     const sid = req.cookies?.[GITHUB_SESSION_COOKIE] as string | undefined;
-    deleteGitHubSession(sid);
+    await deletePersistentGitHubSession(sid);
     res.clearCookie(GITHUB_SESSION_COOKIE, BASE_COOKIE_OPTIONS);
     res.json({ ok: true });
   } catch (err) {
@@ -1670,6 +1723,18 @@ apiV1.delete('/account', mutationRateLimit, async (req: AuthRequest, res) => {
 });
 
 app.use('/api/v1', apiV1);
+
+// Global error handler preventing stack traces or internal details from leaking
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'Malformed JSON request body.' });
+    return;
+  }
+  logEvent('error', 'unhandled_http_error', {
+    error: err instanceof Error ? err.message : 'unknown_error',
+  });
+  res.status(500).json({ error: 'An unexpected server error occurred.' });
+});
 
 async function startServer() {
   const port = Number(process.env['PORT'] || 3000);
@@ -1683,9 +1748,41 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`MaintainerOS listening on http://0.0.0.0:${port}`);
+  const server = app.listen(port, '0.0.0.0', () => {
+    logEvent('info', 'server.started', {
+      port,
+      nodeEnv: process.env['NODE_ENV'] || 'development',
+      sessionStorageMode: getSessionStorageMode(),
+    });
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logEvent('info', 'server.shutting_down', { signal });
+    const forceTimer = setTimeout(() => {
+      logEvent('warn', 'server.shutdown_timeout', { signal });
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref?.();
+
+    server.close(async () => {
+      try {
+        await closePool();
+        logEvent('info', 'server.shutdown_complete', { signal });
+        process.exit(0);
+      } catch (err) {
+        logEvent('error', 'server.pool_close_failed', {
+          error: err instanceof Error ? err.message : 'pool_close_error',
+        });
+        process.exit(1);
+      }
+    });
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer();

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink, Play, Plus, Trash2 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
+import { generateReleaseNotesDraft } from '../lib/releaseNotes.ts';
 import { GitHubConnectButton } from './GitHubConnectButton.tsx';
 import type {
   AiProviderStatus,
@@ -19,12 +20,25 @@ export function ReleasesView() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draftNotes, setDraftNotes] = useState('');
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const load = async () => {
-    const res = await authFetch('/api/v1/releases');
-    const data = (await res.json()) as { releases?: ReleaseRecord[]; mergedPrs?: PullRequestRecord[] };
-    setReleases(data.releases ?? []);
-    setMergedPrs(data.mergedPrs ?? []);
+    setErrorMsg(null);
+    try {
+      const res = await authFetch('/api/v1/releases');
+      if (!res.ok) {
+        setErrorMsg('Failed to load releases.');
+        return;
+      }
+      const data = (await res.json()) as { releases?: ReleaseRecord[]; mergedPrs?: PullRequestRecord[] };
+      setReleases(data.releases ?? []);
+      setMergedPrs(data.mergedPrs ?? []);
+    } catch {
+      setErrorMsg('Unable to reach releases API.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -32,31 +46,35 @@ export function ReleasesView() {
   }, []);
 
   const generateDraft = (rel: ReleaseRecord) => {
-    const repoMerged = mergedPrs.filter((p) => p.repositoryId === rel.repositoryId).slice(0, 12);
-    const lines = [
-      `# ${rel.name || rel.tagName}`,
-      '',
-      '## Merged Pull Requests',
-      ...(repoMerged.length > 0
-        ? repoMerged.map((p) => `- ${p.title} (#${p.githubNumber}) by @${p.authorLogin}`)
-        : ['- No merged pull requests synced for this repository yet.']),
-    ];
-    if (rel.breakingChangesJson.length > 0) {
-      lines.push('', '## Breaking Changes', ...rel.breakingChangesJson.map((b) => `- ${b}`));
-    }
+    const repoMerged = mergedPrs.filter((p) => p.repositoryId === rel.repositoryId);
+    const draft = generateReleaseNotesDraft({
+      name: rel.name,
+      tagName: rel.tagName,
+      breakingChanges: rel.breakingChangesJson,
+      mergedPrs: repoMerged,
+      maxPrs: 12,
+    });
     setEditingId(rel.id);
-    setDraftNotes(lines.join('\n'));
+    setDraftNotes(draft);
     setSavedMsg(null);
+    setErrorMsg(null);
   };
 
   const saveDraft = async (relId: number) => {
-    const res = await authFetch(`/api/v1/releases/${relId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ draftNotes }),
-    });
-    if (res.ok) {
-      setSavedMsg('Draft notes saved. MaintainerOS never publishes releases automatically.');
-      load();
+    setErrorMsg(null);
+    try {
+      const res = await authFetch(`/api/v1/releases/${relId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ draftNotes }),
+      });
+      if (res.ok) {
+        setSavedMsg('Draft notes saved. MaintainerOS never publishes releases automatically.');
+        load();
+      } else {
+        setErrorMsg('Failed to save draft release notes.');
+      }
+    } catch {
+      setErrorMsg('Unable to save draft release notes.');
     }
   };
 
@@ -76,7 +94,12 @@ export function ReleasesView() {
         from merged pull requests. Releases are never published automatically.
       </p>
       {savedMsg && <p className="text-xs text-emerald-400">{savedMsg}</p>}
-      {releases.length === 0 ? (
+      {errorMsg && <p role="alert" className="text-xs text-rose-400">{errorMsg}</p>}
+      {loading ? (
+        <div className="rounded-lg border border-[#1E2638] bg-[#0F131C] p-10 text-sm text-[#93A0B8]">
+          Loading releases...
+        </div>
+      ) : releases.length === 0 ? (
         <div className="rounded-lg border border-[#1E2638] bg-[#0F131C] p-10 text-sm text-[#93A0B8]">
           No GitHub releases found in connected repositories yet.
         </div>
@@ -136,6 +159,7 @@ export function ReleasesView() {
                     <h3 className="text-xs font-semibold text-[#E6EBF5]">Editable draft release notes</h3>
                     <textarea
                       rows={6}
+                      aria-label={`Draft release notes for ${rel.tagName}`}
                       value={editingId === rel.id ? draftNotes : rel.draftNotes ?? ''}
                       onChange={(e) => {
                         setEditingId(rel.id);
@@ -175,15 +199,26 @@ export function AutomationsView({ repositories }: { repositories: RepositoryReco
   const [repoId, setRepoId] = useState('');
   const [dryRun, setDryRun] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   const load = async () => {
-    const res = await authFetch('/api/v1/automations');
-    const data = (await res.json()) as {
-      automations?: AutomationRecord[];
-      executions?: AutomationExecutionRecord[];
-    };
-    setAutomations(data.automations ?? []);
-    setExecutions(data.executions ?? []);
+    setErrorMsg(null);
+    try {
+      const res = await authFetch('/api/v1/automations');
+      if (!res.ok) {
+        setErrorMsg('Failed to load automations.');
+        return;
+      }
+      const data = (await res.json()) as {
+        automations?: AutomationRecord[];
+        executions?: AutomationExecutionRecord[];
+      };
+      setAutomations(data.automations ?? []);
+      setExecutions(data.executions ?? []);
+    } catch {
+      setErrorMsg('Unable to reach automations API.');
+    }
   };
 
   useEffect(() => {
@@ -193,34 +228,52 @@ export function AutomationsView({ repositories }: { repositories: RepositoryReco
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    const res = await authFetch('/api/v1/automations', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: name.trim(),
-        triggerEvent,
-        actions: ['notify_maintainers'],
-        repositoryId: repoId ? Number(repoId) : null,
-        dryRun,
-        enabled: true,
-      }),
-    });
-    if (res.ok) {
-      setName('');
-      setMsg('Automation rule created.');
-      load();
+    setErrorMsg(null);
+    setMsg(null);
+    try {
+      const res = await authFetch('/api/v1/automations', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          triggerEvent,
+          actions: ['notify_maintainers'],
+          repositoryId: repoId ? Number(repoId) : null,
+          dryRun,
+          enabled: true,
+        }),
+      });
+      if (res.ok) {
+        setName('');
+        setMsg('Automation rule created.');
+        load();
+      } else {
+        setErrorMsg('Failed to create automation rule.');
+      }
+    } catch {
+      setErrorMsg('Unable to create automation rule.');
     }
   };
 
   const toggleField = async (a: AutomationRecord, field: 'enabled' | 'dryRun') => {
-    await authFetch(`/api/v1/automations/${a.id}`, {
+    setErrorMsg(null);
+    const res = await authFetch(`/api/v1/automations/${a.id}`, {
       method: 'PATCH',
       body: JSON.stringify({ [field]: !a[field] }),
     });
+    if (!res.ok) {
+      setErrorMsg('Failed to update automation rule.');
+      return;
+    }
     load();
   };
 
   const runNow = async (id: number) => {
+    setErrorMsg(null);
     const res = await authFetch(`/api/v1/automations/${id}/run`, { method: 'POST' });
+    if (!res.ok) {
+      setErrorMsg('Failed to execute automation rule.');
+      return;
+    }
     const data = (await res.json()) as { executionsRecorded?: number };
     setMsg(`Executed automation across synced repositories (${data.executionsRecorded ?? 0} run(s)).`);
     load();
@@ -233,12 +286,14 @@ export function AutomationsView({ repositories }: { repositories: RepositoryReco
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <input
             type="text"
+            aria-label="Workflow name"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Workflow name"
             className="rounded-md border border-[#1E2638] bg-[#090B10] px-3 py-2 text-xs text-[#E6EBF5]"
           />
           <select
+            aria-label="Trigger event"
             value={triggerEvent}
             onChange={(e) => setTriggerEvent(e.target.value)}
             className="rounded-md border border-[#1E2638] bg-[#090B10] px-3 py-2 text-xs text-[#E6EBF5]"
@@ -250,6 +305,7 @@ export function AutomationsView({ repositories }: { repositories: RepositoryReco
             <option value="release.checklist">Release readiness checklist</option>
           </select>
           <select
+            aria-label="Target repository"
             value={repoId}
             onChange={(e) => setRepoId(e.target.value)}
             className="rounded-md border border-[#1E2638] bg-[#090B10] px-3 py-2 text-xs text-[#E6EBF5]"
@@ -272,6 +328,7 @@ export function AutomationsView({ repositories }: { repositories: RepositoryReco
           <span>Start in safe dry-run mode (logs matches without emitting notifications)</span>
         </label>
         {msg && <p className="text-xs text-[#22D3EE]">{msg}</p>}
+        {errorMsg && <p role="alert" className="text-xs text-rose-400">{errorMsg}</p>}
       </form>
 
       <section className="rounded-lg border border-[#1E2638] bg-[#0F131C] divide-y divide-[#1E2638]">
@@ -307,17 +364,42 @@ export function AutomationsView({ repositories }: { repositories: RepositoryReco
                 <Play className="h-3 w-3" aria-hidden="true" />
                 <span>Run</span>
               </button>
-              <button
-                type="button"
-                aria-label={`Delete ${a.name}`}
-                onClick={async () => {
-                  await authFetch(`/api/v1/automations/${a.id}`, { method: 'DELETE' });
-                  load();
-                }}
-                className="rounded border border-[#1E2638] p-1 text-[#93A0B8] hover:text-rose-400 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              {confirmDeleteId === a.id ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await authFetch(`/api/v1/automations/${a.id}`, { method: 'DELETE' });
+                      setConfirmDeleteId(null);
+                      if (!res.ok) {
+                        setErrorMsg('Failed to delete automation rule.');
+                        return;
+                      }
+                      setMsg(`Deleted rule "${a.name}".`);
+                      load();
+                    }}
+                    className="rounded bg-rose-600 px-2 py-1 text-xs font-medium text-white hover:bg-rose-500 cursor-pointer"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(null)}
+                    className="text-xs text-[#93A0B8] hover:text-[#E6EBF5] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  aria-label={`Delete ${a.name}`}
+                  onClick={() => setConfirmDeleteId(a.id)}
+                  className="rounded border border-[#1E2638] p-1 text-[#93A0B8] hover:text-rose-400 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
         ))}
@@ -348,12 +430,22 @@ export function AutomationsView({ repositories }: { repositories: RepositoryReco
 
 export function NotificationsView({ onCountChange }: { onCountChange: () => void }) {
   const [items, setItems] = useState<NotificationRecord[]>([]);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const load = async () => {
-    const res = await authFetch('/api/v1/notifications');
-    const data = (await res.json()) as { notifications?: NotificationRecord[] };
-    setItems(data.notifications ?? []);
-    onCountChange();
+    setErrorMsg(null);
+    try {
+      const res = await authFetch('/api/v1/notifications');
+      if (!res.ok) {
+        setErrorMsg('Failed to load notifications.');
+        return;
+      }
+      const data = (await res.json()) as { notifications?: NotificationRecord[] };
+      setItems(data.notifications ?? []);
+      onCountChange();
+    } catch {
+      setErrorMsg('Unable to reach notifications API.');
+    }
   };
 
   useEffect(() => {
@@ -363,6 +455,7 @@ export function NotificationsView({ onCountChange }: { onCountChange: () => void
 
   return (
     <div className="space-y-4">
+      {errorMsg && <p role="alert" className="text-xs text-rose-400">{errorMsg}</p>}
       <div className="flex items-center justify-between">
         <p className="text-sm text-[#93A0B8]">
           Deduplicated alerts for triage, PR risk, sync errors, and releases.
@@ -486,10 +579,23 @@ export function SettingsView({ githubStatus, onGitHubChange, onAccountDeleted }:
         <p className="text-xs leading-relaxed text-[#93A0B8]">
           Connecting GitHub raises your API rate limit from 60 to 5,000 requests/hour, unlocks
           private repositories, and lets you push explicitly approved labels back to GitHub.
-          Requested scopes: <code className="font-mono text-[#E6EBF5]">read:user user:email public_repo</code>.
+          MaintainerOS never auto-closes issues, merges PRs, or publishes releases.
         </p>
+        <ul className="text-xs text-[#93A0B8] space-y-1 list-disc pl-5">
+          <li><code className="font-mono text-[#E6EBF5]">read:user</code> — reads your GitHub login and avatar.</li>
+          <li><code className="font-mono text-[#E6EBF5]">user:email</code> — reads account email metadata.</li>
+          <li><code className="font-mono text-[#E6EBF5]">public_repo</code> — reads public repository data and applies labels only when you click Approve.</li>
+        </ul>
         <GitHubConnectButton status={githubStatus} onChanged={onGitHubChange} />
         <div className="rounded-md border border-[#1E2638] bg-[#090B10] p-3 text-xs space-y-1">
+          <p className="text-[#93A0B8]">
+            Session token storage:{' '}
+            <span className="font-mono text-[#E6EBF5]">
+              {githubStatus?.sessionStorageMode === 'postgres-encrypted'
+                ? 'Encrypted in PostgreSQL (AES-256-GCM)'
+                : 'In-memory (ephemeral — set TOKEN_ENCRYPTION_KEY for persistent encrypted storage)'}
+            </span>
+          </p>
           <p className="text-[#93A0B8]">Authorization callback URL for your GitHub OAuth App:</p>
           <p className="font-mono text-[#22D3EE] break-all">{callbackUrl}</p>
         </div>

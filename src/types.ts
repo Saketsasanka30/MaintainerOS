@@ -202,6 +202,7 @@ export interface GitHubStatus {
   avatarUrl: string | null;
   scope: string | null;
   redirectUri: string;
+  sessionStorageMode?: 'postgres-encrypted' | 'memory-ephemeral';
 }
 
 export interface AiProviderStatus {

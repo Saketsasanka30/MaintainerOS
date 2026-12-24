@@ -185,7 +185,7 @@ flowchart LR
 
 ### Database Schema
 
-`src/db/schema.ts` defines 13 normalized PostgreSQL tables:
+`src/db/schema.ts` defines 14 normalized PostgreSQL tables:
 
 - `users` — Authenticated workspace accounts (keyed by Firebase `uid`), notification preferences, and GitHub profile metadata.
 - `repositories` — Connected GitHub repositories, sync state, root documentation checks, staleness thresholds, review rules JSON, and recent commits.
@@ -199,8 +199,9 @@ flowchart LR
 - `ai_provider_configs` — Active AI provider, model, external consent flag, timeout, and cumulative token/request counters.
 - `audit_logs` — Security and maintainer action trail.
 - `webhook_events` — Delivery-ID deduplicated webhook log with payload SHA-256 hash.
+- `github_sessions` — Encrypted GitHub OAuth access tokens (`AES-256-GCM`) keyed by SHA-256 hashed cookie tokens (active when `TOKEN_ENCRYPTION_KEY` is configured).
 
-Additional entity-relationship details are available in [`docs/architecture.md`](docs/architecture.md).
+Additional documentation: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/TECHNICAL_AUDIT.md`](docs/TECHNICAL_AUDIT.md), [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md), [`docs/DEMO_GUIDE.md`](docs/DEMO_GUIDE.md), [`docs/TESTING.md`](docs/TESTING.md), [`docs/ROADMAP.md`](docs/ROADMAP.md), and [`docs/IMPLEMENTATION_REPORT.md`](docs/IMPLEMENTATION_REPORT.md).
 
 ---
 
@@ -211,13 +212,21 @@ Additional entity-relationship details are available in [`docs/architecture.md`]
 ├── .github/
 │   ├── ISSUE_TEMPLATE/
 │   │   ├── bug_report.md            # Bug report template
-│   │   └── feature_request.md       # Feature request template
+│   │   ├── feature_request.md       # Feature request template
+│   │   └── good_first_issue.md      # Starter contributor task template
 │   ├── PULL_REQUEST_TEMPLATE.md     # PR verification checklist
 │   └── workflows/
-│       └── ci.yml                   # GitHub Actions CI (lint, test, build)
+│       └── ci.yml                   # GitHub Actions CI (lint, test, build, audit, docker)
 ├── docs/
-│   ├── architecture.md              # Architecture & ER Mermaid diagrams
-│   └── openapi.yaml                 # OpenAPI 3.1 API specification (partial)
+│   ├── ARCHITECTURE.md              # System architecture & 14-table overview
+│   ├── architecture.md              # Original ER Mermaid diagram
+│   ├── DEMO_GUIDE.md                # Step-by-step evaluation demo walkthrough
+│   ├── IMPLEMENTATION_REPORT.md     # Audit changes, test results & limitations
+│   ├── openapi.yaml                 # OpenAPI 3.1 API specification (partial)
+│   ├── ROADMAP.md                   # Completed, near-term & planned work
+│   ├── SECURITY_REVIEW.md           # Security controls, evidence & limitations
+│   ├── TECHNICAL_AUDIT.md           # Subsystem readiness classification
+│   └── TESTING.md                   # Test commands, coverage & manual checks
 ├── src/
 │   ├── assets/images/               # Generated landing page illustrations (not screenshots)
 │   ├── components/
@@ -232,34 +241,40 @@ Additional entity-relationship details are available in [`docs/architecture.md`]
 │   │   └── RepositoriesView.tsx
 │   ├── db/
 │   │   ├── drizzle.config.ts        # Drizzle Kit PostgreSQL config
-│   │   ├── index.ts                 # Lazy pg.Pool + Drizzle instance
+│   │   ├── index.ts                 # Lazy pg.Pool, health check & graceful close
 │   │   ├── repository.ts            # User upsert, starter automations, audit logging
-│   │   └── schema.ts                # Normalized 13-table PostgreSQL schema
+│   │   └── schema.ts                # Normalized 14-table PostgreSQL schema
 │   ├── lib/
 │   │   ├── firebase.ts              # Client Firebase Auth + authFetch helper
 │   │   ├── firebase-admin.ts        # Server Firebase ID token verifier
-│   │   └── oauthOrigin.ts           # Strict same-origin postMessage check
+│   │   ├── oauthOrigin.ts           # Strict same-origin postMessage check
+│   │   └── releaseNotes.ts          # Shared pure release notes generator
 │   ├── middleware/
 │   │   └── auth.ts                  # Express requireAuth Bearer middleware
 │   ├── server/
+│   │   ├── crypto.ts                # AES-256-GCM encryption & SHA-256 token hashing
 │   │   ├── github/
-│   │   │   ├── client.ts            # Rate-limit-aware GitHub REST client & validators
-│   │   │   └── sync.ts              # Full repository sync & intelligence pipeline
+│   │   │   ├── client.ts            # Retry/backoff/ETag GitHub REST client
+│   │   │   └── sync.ts              # Locked repository sync pipeline
 │   │   ├── intelligence/
 │   │   │   ├── ai.ts                # Optional AI provider adapter & injection guard
 │   │   │   ├── analytics.ts         # Documented health metric formulas & CSV serializer
-│   │   │   ├── automations.ts       # Rule evaluation & deduplicated notification emitter
+│   │   │   ├── automations.ts       # Pure evaluator & deduplicated notification emitter
 │   │   │   ├── issues.ts            # Categorization, duplicate & missing-info engine
 │   │   │   └── pullRequests.ts      # PR risk, missing test/desc & reviewer engine
-│   │   ├── oauthHelpers.ts          # OAuth state/nonce, sessions & HMAC verification
-│   │   └── security.ts              # Rate limiter, ownership, SSRF & webhook parsers
+│   │   ├── logger.ts                # Structured JSON logger with secret redaction
+│   │   ├── oauthHelpers.ts          # OAuth state/nonce, memory fallback & HMAC verifier
+│   │   ├── security.ts              # Rate limiter, ownership, SSRF & webhook parsers
+│   │   └── sessionStore.ts          # Encrypted PostgreSQL session store + fallback
 │   ├── App.tsx                      # Auth gate, responsive shell, sidebar routing
 │   ├── index.css                    # Tailwind CSS v4 tokens & typography
 │   ├── main.tsx                     # React root mount
 │   └── types.ts                     # Shared frontend TypeScript interfaces
 ├── tests/
-│   ├── intelligence.test.ts         # Issue, PR, analytics & webhook tests
-│   └── security-and-auth.test.ts    # Auth, authorization, SSRF, OAuth & DB schema tests
+│   ├── intelligence.test.ts         # Issue, PR, analytics & webhook tests (9)
+│   ├── reliability-and-api.test.ts  # Crypto, retries, releases, automations & API (13)
+│   └── security-and-auth.test.ts    # Auth, ownership, SSRF, OAuth & schema tests (15)
+├── .dockerignore                    # Excludes .env, node_modules, dist, .git
 ├── .env.example                     # Complete environment variable placeholder template
 ├── bun.lock                         # Committed Bun lockfile (sole lockfile)
 ├── CHANGELOG.md                     # Release history
@@ -396,6 +411,7 @@ See [`.env.example`](.env.example) for the starter template. Variables below are
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth App Client Secret | Optional (required for GitHub OAuth) | `your_github_client_secret` |
 | `GITHUB_WEBHOOK_SECRET` | HMAC-SHA256 secret verifying `X-Hub-Signature-256` on `/api/webhooks/github` | Optional (endpoint returns `501` if unset) | `your_webhook_secret` |
 | `GITHUB_TOKEN` | Server-side fallback GitHub token for higher public REST API rate limits (never sent to browsers) | Optional | `ghp_placeholder_token` |
+| `TOKEN_ENCRYPTION_KEY` | 32-byte key (base64 or 64-char hex) enabling AES-256-GCM encrypted PostgreSQL storage for GitHub OAuth tokens (`openssl rand -base64 32`). Falls back to ephemeral memory storage when unset. | Recommended for production | `<32-byte-base64-key>` |
 
 ### Optional AI Providers (Server-Side Only)
 
@@ -553,7 +569,7 @@ Please review [`SECURITY.md`](SECURITY.md) for the full vulnerability disclosure
 - **Authentication & Authorization:** Every `/api/v1/*` endpoint verifies a Firebase ID token via `firebase-admin` and scopes database reads/writes strictly to the authenticated user.
 - **Webhook & OAuth Protection:** Webhooks validate `X-Hub-Signature-256` with `crypto.timingSafeEqual` and deduplicate by `X-GitHub-Delivery`. OAuth popups use single-use browser-bound CSRF state nonces, `HttpOnly; Secure; SameSite=None` cookies, exact `Origin` checks on logout, and strict same-origin `postMessage` validation.
 - **Data Handling & AI Safety:** Queries use Drizzle ORM parameterization. External AI summarization is opt-in only, wraps repository text inside `<untrusted_repository_content>` tags, and sends `store: false` on Gemini Interactions API requests. Users can disconnect repositories or permanently delete their workspace data at any time.
-- **Known Self-Hosting Caveats:** GitHub OAuth sessions and bounded mutation rate-limit buckets are stored in process memory and reset on server restart. An upstream moderate advisory in `drizzle-kit` → `@esbuild-kit/core-utils` → `esbuild@~0.18.20` affects only the migration dev CLI, not the runtime server.
+- **Known Self-Hosting Caveats:** When `TOKEN_ENCRYPTION_KEY` is unset, GitHub OAuth sessions fall back to bounded in-memory storage (reset on server restart). Mutation rate-limit buckets and per-repository sync locks are also in-process. An upstream moderate advisory in `drizzle-kit` → `@esbuild-kit/core-utils` → `esbuild@~0.18.20` affects only the migration dev CLI, not the runtime server. Browser E2E tests (Playwright) are not yet installed.
 
 ---
 

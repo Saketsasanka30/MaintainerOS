@@ -378,6 +378,22 @@ export const webhookEvents = pgTable('webhook_events', {
   processedAt: timestamp('processed_at'),
 });
 
+export const githubSessions = pgTable(
+  'github_sessions',
+  {
+    id: serial('id').primaryKey(),
+    sessionTokenHash: text('session_token_hash').notNull().unique(),
+    encryptedAccessToken: text('encrypted_access_token').notNull(),
+    githubLogin: text('github_login').notNull(),
+    githubAvatarUrl: text('github_avatar_url').notNull().default(''),
+    scope: text('scope').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [index('github_sessions_expires_idx').on(table.expiresAt)],
+);
+
 export const usersRelations = relations(users, ({ many }) => ({
   repositories: many(repositories),
   automations: many(automations),

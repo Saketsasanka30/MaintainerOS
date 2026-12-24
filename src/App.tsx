@@ -98,6 +98,16 @@ export default function App() {
     releases: ReleaseRecord[];
   } | null>(null);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (current) => {
@@ -163,21 +173,37 @@ export default function App() {
   };
 
   const handleSelectRepo = async (repoId: number) => {
-    const res = await authFetch(`/api/v1/repositories/${repoId}`);
-    if (res.ok) {
-      const detail = await res.json();
-      setSelectedRepoDetail(detail);
-      setPage('repository-detail');
+    setActionError(null);
+    try {
+      const res = await authFetch(`/api/v1/repositories/${repoId}`);
+      if (res.ok) {
+        const detail = await res.json();
+        setSelectedRepoDetail(detail);
+        setPage('repository-detail');
+      } else {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(body.error || 'Failed to load repository details.');
+      }
+    } catch {
+      setActionError('Unable to reach MaintainerOS API.');
     }
   };
 
   const handleSyncRepo = async (repoId: number) => {
-    const res = await authFetch(`/api/v1/repositories/${repoId}/sync`, { method: 'POST' });
-    if (res.ok) {
-      await loadWorkspaceData();
-      if (page === 'repository-detail' && selectedRepoDetail?.repository.id === repoId) {
-        await handleSelectRepo(repoId);
+    setActionError(null);
+    try {
+      const res = await authFetch(`/api/v1/repositories/${repoId}/sync`, { method: 'POST' });
+      if (res.ok) {
+        await loadWorkspaceData();
+        if (page === 'repository-detail' && selectedRepoDetail?.repository.id === repoId) {
+          await handleSelectRepo(repoId);
+        }
+      } else {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(body.error || 'Repository sync failed.');
       }
+    } catch {
+      setActionError('Unable to reach MaintainerOS API during sync.');
     }
   };
 
@@ -235,6 +261,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setPage(item.id)}
                 className={`flex w-full items-center justify-between gap-2.5 rounded-md px-3 py-2 text-sm transition-colors cursor-pointer ${
                   active
@@ -340,6 +367,21 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {actionError && (
+            <div
+              role="alert"
+              className="mb-6 flex items-center justify-between gap-4 rounded-md border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-xs text-rose-200"
+            >
+              <span>{actionError}</span>
+              <button
+                type="button"
+                onClick={() => setActionError(null)}
+                className="text-rose-200 hover:text-white cursor-pointer shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {page === 'overview' && (
             <OverviewView
               data={overview}
