@@ -29,7 +29,7 @@ export async function githubFetch<T>(
   const token = options.token || process.env['GITHUB_TOKEN'] || null;
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/vnd.github+json');
-  headers.set('User-Agent', 'MaintainerOS/1.0');
+  headers.set('User-Agent', 'MaintainerOS/0.1.0');
   headers.set('X-GitHub-Api-Version', '2022-11-28');
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);

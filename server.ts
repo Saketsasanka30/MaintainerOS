@@ -3,7 +3,7 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cookieParser from 'cookie-parser';
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import { db } from './src/db/index.ts';
@@ -56,6 +56,7 @@ import {
   type AiProviderId,
 } from './src/server/intelligence/ai.ts';
 import { runAutomationsForRepository } from './src/server/intelligence/automations.ts';
+import { createRateLimiter, parseWebhookPayload } from './src/server/security.ts';
 
 dotenv.config();
 
@@ -74,24 +75,13 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Simple bounded in-memory rate limiter for API mutations
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-function mutationRateLimit(req: Request, res: Response, next: NextFunction) {
-  const key = req.ip || 'unknown';
-  const now = Date.now();
-  const bucket = rateBuckets.get(key);
-  if (!bucket || bucket.resetAt <= now) {
-    rateBuckets.set(key, { count: 1, resetAt: now + 60_000 });
-    next();
-    return;
-  }
-  if (bucket.count >= 60) {
-    res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
-    return;
-  }
-  bucket.count += 1;
-  next();
-}
+// Bounded in-memory rate limiter for API mutations
+const mutationRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  maxBuckets: 5000,
+});
+const mutationRateLimit = mutationRateLimiter.middleware;
 
 // Health & readiness endpoints (non-sensitive)
 app.get('/health', (_req, res) => {
@@ -123,19 +113,28 @@ app.post(
       return;
     }
 
-    if (typeof deliveryId !== 'string' || typeof eventType !== 'string') {
-      res.status(400).json({ error: 'Missing required GitHub webhook headers.' });
+    if (
+      typeof deliveryId !== 'string' ||
+      typeof eventType !== 'string' ||
+      !deliveryId.trim() ||
+      !eventType.trim() ||
+      deliveryId.length > 128 ||
+      eventType.length > 64
+    ) {
+      res.status(400).json({ error: 'Missing or invalid GitHub webhook headers.' });
       return;
     }
 
+    const normalizedDeliveryId = deliveryId.trim();
+    const normalizedEventType = eventType.trim();
     const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex');
 
     try {
       const inserted = await db
         .insert(webhookEvents)
         .values({
-          deliveryId,
-          eventType,
+          deliveryId: normalizedDeliveryId,
+          eventType: normalizedEventType,
           payloadHash,
           status: 'received',
         })
@@ -147,12 +146,19 @@ app.post(
         return;
       }
 
-      const payload = JSON.parse(rawBody.toString('utf8')) as {
-        repository?: { full_name?: string };
-      };
-      const fullName = payload.repository?.full_name || '';
+      const parsedWebhook = parseWebhookPayload(rawBody);
+      if (!parsedWebhook.ok) {
+        await db
+          .update(webhookEvents)
+          .set({ status: 'failed', errorMessage: parsedWebhook.error, processedAt: new Date() })
+          .where(eq(webhookEvents.deliveryId, normalizedDeliveryId));
+        res.status(400).json({ error: parsedWebhook.error });
+        return;
+      }
 
-      if (fullName && eventType !== 'ping') {
+      const fullName = parsedWebhook.fullName;
+
+      if (fullName && normalizedEventType !== 'ping') {
         const matchedRepos = await db
           .select()
           .from(repositories)
@@ -169,11 +175,19 @@ app.post(
       await db
         .update(webhookEvents)
         .set({ repositoryFullName: fullName, status: 'processed', processedAt: new Date() })
-        .where(eq(webhookEvents.deliveryId, deliveryId));
+        .where(eq(webhookEvents.deliveryId, normalizedDeliveryId));
 
-      res.json({ ok: true, event: eventType, deliveryId });
+      res.json({ ok: true, event: normalizedEventType, deliveryId: normalizedDeliveryId });
     } catch (error) {
       console.error('Webhook handling failed:', error);
+      try {
+        await db
+          .update(webhookEvents)
+          .set({ status: 'failed', errorMessage: 'Processing failed', processedAt: new Date() })
+          .where(eq(webhookEvents.deliveryId, normalizedDeliveryId));
+      } catch {
+        // Ignore secondary failure while reporting the original webhook error
+      }
       res.status(500).json({ error: 'Failed to process webhook event.' });
     }
   },
@@ -198,9 +212,10 @@ const STATE_COOKIE_BASE = {
 // --- GitHub OAuth Popup Integration ---
 app.get('/api/auth/url', (req, res) => {
   const clientId = process.env['GITHUB_CLIENT_ID'];
-  if (!clientId) {
+  const clientSecret = process.env['GITHUB_CLIENT_SECRET'];
+  if (!clientId || !clientSecret) {
     res.status(400).json({
-      error: 'GITHUB_CLIENT_ID is not configured in Settings > Secrets. You can still import any public GitHub repository directly.',
+      error: 'GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must be configured in Settings > Secrets. You can still import any public GitHub repository directly.',
       configured: false,
     });
     return;
@@ -237,19 +252,27 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   }
 
   try {
-    const tokenResp = await fetch(GITHUB_TOKEN_URL, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: new URLSearchParams({
-        client_id: process.env['GITHUB_CLIENT_ID'] || '',
-        client_secret: process.env['GITHUB_CLIENT_SECRET'] || '',
-        code,
-        redirect_uri: getRedirectUri('/auth/callback'),
-      }),
-    });
+    const tokenController = new AbortController();
+    const tokenTimer = setTimeout(() => tokenController.abort(), 15_000);
+    let tokenResp: globalThis.Response;
+    try {
+      tokenResp = await fetch(GITHUB_TOKEN_URL, {
+        method: 'POST',
+        signal: tokenController.signal,
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          client_id: process.env['GITHUB_CLIENT_ID'] || '',
+          client_secret: process.env['GITHUB_CLIENT_SECRET'] || '',
+          code,
+          redirect_uri: getRedirectUri('/auth/callback'),
+        }),
+      });
+    } finally {
+      clearTimeout(tokenTimer);
+    }
 
     const tokenData = (await tokenResp.json()) as {
       access_token?: string;
@@ -1534,6 +1557,19 @@ apiV1.get('/settings', async (req: AuthRequest, res) => {
       .where(eq(auditLogs.userId, user.id))
       .orderBy(desc(auditLogs.createdAt))
       .limit(20);
+    const userRepos = await db
+      .select({ fullName: repositories.fullName })
+      .from(repositories)
+      .where(and(eq(repositories.userId, user.id), isNull(repositories.deletedAt)));
+    const repoFullNames = userRepos.map((repo) => repo.fullName).filter(Boolean);
+    let webhookEventsCount = 0;
+    if (repoFullNames.length > 0) {
+      const [webhookRow] = await db
+        .select({ total: count() })
+        .from(webhookEvents)
+        .where(inArray(webhookEvents.repositoryFullName, repoFullNames));
+      webhookEventsCount = Number(webhookRow?.total ?? 0);
+    }
     res.json({
       notificationPrefs: user.notificationPrefs,
       aiConfig: aiConfig ?? {
@@ -1546,7 +1582,7 @@ apiV1.get('/settings', async (req: AuthRequest, res) => {
       },
       aiProviders: getAiProvidersStatus(),
       auditLogs: logs,
-      webhookEventsCount: (await db.select({ id: webhookEvents.id }).from(webhookEvents)).length,
+      webhookEventsCount,
     });
   } catch (err) {
     console.error(err);

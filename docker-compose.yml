@@ -2,15 +2,15 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: maintaineros
-      POSTGRES_USER: maintaineros
-      POSTGRES_PASSWORD: change_me_in_production
+      POSTGRES_DB: ${SQL_DB_NAME:-maintaineros}
+      POSTGRES_USER: ${SQL_ADMIN_USER:-maintaineros}
+      POSTGRES_PASSWORD: ${SQL_ADMIN_PASSWORD:-maintaineros_local_dev}
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U maintaineros"]
+      test: ["CMD-SHELL", "pg_isready -U ${SQL_ADMIN_USER:-maintaineros} -d ${SQL_DB_NAME:-maintaineros}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -21,18 +21,25 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      PORT: "3000"
-      NODE_ENV: production
+      PORT: ${PORT:-3000}
+      NODE_ENV: ${NODE_ENV:-production}
+      APP_URL: ${APP_URL:-http://localhost:3000}
       SQL_HOST: postgres
-      SQL_DB_NAME: maintaineros
-      SQL_USER: maintaineros
-      SQL_PASSWORD: change_me_in_production
-      APP_URL: http://localhost:3000
+      SQL_DB_NAME: ${SQL_DB_NAME:-maintaineros}
+      SQL_USER: ${SQL_USER:-maintaineros}
+      SQL_PASSWORD: ${SQL_PASSWORD:-maintaineros_local_dev}
+      SQL_ADMIN_USER: ${SQL_ADMIN_USER:-maintaineros}
+      SQL_ADMIN_PASSWORD: ${SQL_ADMIN_PASSWORD:-maintaineros_local_dev}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
     ports:
-      - "3000:3000"
+      - "${PORT:-3000}:3000"
 
 volumes:
   pgdata:

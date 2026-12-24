@@ -5,9 +5,9 @@ Thank you for helping improve MaintainerOS!
 ## Getting Started
 
 1. Fork the repository and create a feature branch.
-2. Run `npm install`.
-3. Run `npm run lint` and `npm test` before submitting changes.
-4. Keep pull requests focused, include tests for new intelligence rules, and document any new API endpoint in `docs/openapi.yaml`.
+2. Install dependencies with `bun install --frozen-lockfile`.
+3. Run `bun run lint`, `bun test`, and `bun run build` before submitting changes.
+4. Keep pull requests focused, include tests for new intelligence rules or security helpers, and document any new API endpoint in `docs/openapi.yaml`.
 
 ## Looking for First Issues?
 

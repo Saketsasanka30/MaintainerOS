@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { isSafeOllamaUrl } from '../security.ts';
 
 export type AiProviderId = 'builtin-heuristic' | 'gemini' | 'openai' | 'anthropic' | 'ollama';
 
@@ -274,11 +275,10 @@ export async function generateSummary(req: SummarizeRequest): Promise<SummarizeR
     }
   }
 
-  // Ollama local self-hosted adapter with basic URL validation
+  // Ollama local self-hosted adapter with scheme and cloud-metadata SSRF validation
   const baseUrlRaw = (process.env['OLLAMA_BASE_URL'] || '').replace(/\/+$/, '');
-  const parsed = new URL(baseUrlRaw);
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Invalid OLLAMA_BASE_URL scheme.');
+  if (!isSafeOllamaUrl(baseUrlRaw)) {
+    throw new Error('Invalid or blocked OLLAMA_BASE_URL.');
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

@@ -11,14 +11,37 @@ permissions:
 
 jobs:
   verify:
+    name: Typecheck, Test, Build & Dependency Audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+      - name: Type check
+        run: bun run lint
+      - name: Run unit tests
+        run: bun test
+      - name: Build production bundle
+        run: bun run build
+      - name: Dependency vulnerability scan (high/critical)
+        run: bun audit --audit-level=high
+
+  secret-scan:
+    name: Secret Pattern Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan repository for high-risk committed credentials
+        run: |
+          if grep -rnIE "BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9]{20,}|xoxb-[A-Za-z0-9-]{20,}" . \
+            --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude=bun.lock; then
+            echo "Potential hardcoded secret detected!"
+            exit 1
+          fi
+          echo "No high-risk secret patterns found."

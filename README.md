@@ -4,6 +4,7 @@
 
 MaintainerOS is an open-source repository intelligence and maintenance platform designed to help GitHub maintainers manage issues, pull requests, contributors, repository health, releases, and repetitive maintenance workflows.
 
+[![MaintainerOS CI](https://github.com/Saketsasanka30/MaintainerOS/actions/workflows/ci.yml/badge.svg)](https://github.com/Saketsasanka30/MaintainerOS/actions/workflows/ci.yml)
 ![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)
 ![React 19](https://img.shields.io/badge/React-19.0-61DAFB.svg)
 ![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178C6.svg)
@@ -11,11 +12,8 @@ MaintainerOS is an open-source repository intelligence and maintenance platform 
 ![Express 4](https://img.shields.io/badge/Express-4.21-000000.svg)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1.svg)
 ![Drizzle ORM](https://img.shields.io/badge/Drizzle_ORM-0.45-C5F74F.svg)
+![Bun](https://img.shields.io/badge/Bun-1.4-fbf0df.svg)
 ![Vitest](https://img.shields.io/badge/Vitest-5.1-6E9F18.svg)
-
-> **CI Status Badge:** A real GitHub Actions workflow exists at [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Once you publish this repository to GitHub, replace `<OWNER>/<REPO>` with your repository path to enable the live badge:
->
-> `![MaintainerOS CI](https://github.com/<OWNER>/<REPO>/actions/workflows/ci.yml/badge.svg)`
 
 ---
 
@@ -157,8 +155,9 @@ Only technologies present in `package.json`, source files, and repository config
 | ORM & Schema Push | Drizzle ORM + `drizzle-kit` | `^0.45.4` / `^0.31.11` |
 | Workspace Auth | Firebase Auth (`firebase`) + Firebase Admin (`firebase-admin`) | `^13.5.1` / `^14.7.0` |
 | Optional Gemini AI SDK | `@google/genai` | `^2.4.0` |
-| Unit Testing | Vitest | `^5.1.2` |
-| Containerization & CI | Docker, Docker Compose, GitHub Actions | `node:22-alpine`, `postgres:16-alpine` |
+| Package Manager | Bun (`bun.lock`) | `1.4.5` |
+| Unit Testing | Vitest (`bun test` / `bun run test`) | `^5.1.2` |
+| Containerization & CI | Docker, Docker Compose, GitHub Actions | `node:22-alpine` + `oven/bun:1-alpine`, `postgres:16-alpine` |
 
 ---
 
@@ -252,15 +251,17 @@ Additional entity-relationship details are available in [`docs/architecture.md`]
 │   │   │   ├── automations.ts       # Rule evaluation & deduplicated notification emitter
 │   │   │   ├── issues.ts            # Categorization, duplicate & missing-info engine
 │   │   │   └── pullRequests.ts      # PR risk, missing test/desc & reviewer engine
-│   │   └── oauthHelpers.ts          # OAuth state/nonce, sessions & HMAC verification
+│   │   ├── oauthHelpers.ts          # OAuth state/nonce, sessions & HMAC verification
+│   │   └── security.ts              # Rate limiter, ownership, SSRF & webhook parsers
 │   ├── App.tsx                      # Auth gate, responsive shell, sidebar routing
 │   ├── index.css                    # Tailwind CSS v4 tokens & typography
 │   ├── main.tsx                     # React root mount
 │   └── types.ts                     # Shared frontend TypeScript interfaces
 ├── tests/
-│   └── intelligence.test.ts         # Vitest unit tests (9 tests)
-├── .env.example                     # Environment variable placeholder template
-├── bun.lock                         # Bun lockfile (note: no package-lock.json present)
+│   ├── intelligence.test.ts         # Issue, PR, analytics & webhook tests
+│   └── security-and-auth.test.ts    # Auth, authorization, SSRF, OAuth & DB schema tests
+├── .env.example                     # Complete environment variable placeholder template
+├── bun.lock                         # Committed Bun lockfile (sole lockfile)
 ├── CHANGELOG.md                     # Release history
 ├── CODE_OF_CONDUCT.md               # Community code of conduct
 ├── CONTRIBUTING.md                  # Contribution guidelines
@@ -284,42 +285,34 @@ Additional entity-relationship details are available in [`docs/architecture.md`]
 
 ### Prerequisites
 
-- **Node.js 22+** (or **Bun**, since the repository currently ships with `bun.lock` rather than `package-lock.json`)
+- **Bun 1.4.5+** (standard package manager matching `bun.lock`) and **Node.js 22+** (runtime for `server.ts` / `tsx`)
 - **PostgreSQL 16+** (or Docker / Docker Compose)
 - A **Firebase project** with Google Sign-In enabled (configured in `firebase-applet-config.json`)
 
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/<OWNER>/<REPO>.git
-cd <REPO>
+git clone https://github.com/Saketsasanka30/MaintainerOS.git
+cd MaintainerOS
 ```
-
-Replace `<OWNER>/<REPO>` with the actual repository URL.
 
 ### 2. Install Dependencies
 
-This repository includes `bun.lock` and does not currently commit a `package-lock.json`. You can install with either Bun or npm:
+MaintainerOS standardizes on **Bun** with the committed `bun.lock` lockfile across local development, Docker builds, and GitHub Actions CI:
 
 ```bash
-# Using Bun (matches committed bun.lock)
-bun install
-
-# Or using npm
-npm install
+bun install --frozen-lockfile
 ```
-
-> **Note:** Both `Dockerfile` and `.github/workflows/ci.yml` currently invoke `npm ci`, which expects a `package-lock.json`. If you deploy with Docker or GitHub Actions CI, either generate and commit `package-lock.json` (`npm install --package-lock-only`) or update those files to use `bun install --frozen-lockfile`.
 
 ### 3. Configure Environment Variables
 
-Copy the template and populate your PostgreSQL and optional GitHub/AI settings:
+Copy the complete template and populate your PostgreSQL and optional GitHub/AI settings:
 
 ```bash
 cp .env.example .env
 ```
 
-In addition to the variables in `.env.example`, add the PostgreSQL variables required by `src/db/index.ts` and `src/db/drizzle.config.ts` (see [Environment Variables](#environment-variables) below).
+All runtime, database, GitHub, and optional AI variables are documented in `.env.example` and in [Environment Variables](#environment-variables) below. Never commit `.env` or real credentials.
 
 ### 4. Start PostgreSQL
 
@@ -329,14 +322,14 @@ Start your local PostgreSQL instance, or launch only the database service via Do
 docker compose up -d postgres
 ```
 
-> **Note:** When running the full stack via `docker compose up --build`, ensure `SQL_ADMIN_USER` / `SQL_ADMIN_PASSWORD` are provided separately when pushing schema changes, and update the default placeholder password in `docker-compose.yml` before any non-local deployment.
+> **Note:** When running the full stack via `docker compose up --build`, provide a strong `SQL_PASSWORD` in `.env` (or your environment) before starting any non-local deployment.
 
 ### 5. Push the Database Schema
 
-`src/db/drizzle.config.ts` uses `drizzle-kit` with `SQL_HOST`, `SQL_DB_NAME`, `SQL_ADMIN_USER`, and `SQL_ADMIN_PASSWORD`:
+`src/db/drizzle.config.ts` uses `drizzle-kit` with `SQL_HOST`, `SQL_DB_NAME`, and `SQL_ADMIN_USER`/`SQL_ADMIN_PASSWORD` (falling back to `SQL_USER`/`SQL_PASSWORD` for single-role local setups):
 
 ```bash
-npx drizzle-kit push --config=src/db/drizzle.config.ts
+bunx drizzle-kit push --config=src/db/drizzle.config.ts
 ```
 
 Note that `src/db/drizzle.config.ts` sets `ssl: false`. For managed remote PostgreSQL databases requiring TLS, configure SSL appropriately before pushing.
@@ -344,7 +337,7 @@ Note that `src/db/drizzle.config.ts` sets `ssl: false`. For managed remote Postg
 ### 6. Start the Development Server
 
 ```bash
-npm run dev
+bun run dev
 ```
 
 This runs `tsx server.ts`, starting Express with Vite middleware on `http://localhost:3000`. Verify liveness at:
@@ -355,19 +348,19 @@ This runs `tsx server.ts`, starting Express with Vite middleware on `http://loca
 ### 7. Run Tests
 
 ```bash
-npm test
+bun test
 ```
 
-Runs `vitest run` against `tests/intelligence.test.ts` (9 unit tests covering issue intelligence, PR risk analysis, analytics formulas, CSV escaping, repository validation, and webhook HMAC verification).
+You can also run the Vitest runner directly with `bun run test`. The test suite covers issue intelligence, PR risk analysis, analytics formulas, CSV escaping, repository validation, authentication middleware, authorization, rate limiting, OAuth state/CSRF, webhook validation, SSRF protection, and Drizzle schema invariants.
 
 ### 8. Create a Production Build
 
 ```bash
-npm run build
-NODE_ENV=production npm start
+bun run build
+NODE_ENV=production bun run start
 ```
 
-`npm run build` outputs the frontend bundle to `dist/`, and `npm start` executes `tsx server.ts` serving both `/api/v1/*` and the compiled SPA.
+`bun run build` outputs the frontend bundle to `dist/`, and `bun run start` executes `tsx server.ts` serving both `/api/v1/*` and the compiled SPA.
 
 ---
 
@@ -384,7 +377,7 @@ See [`.env.example`](.env.example) for the starter template. Variables below are
 | `APP_URL` | Public base URL used to construct the GitHub OAuth `redirect_uri` and strict `Origin` check | Required for OAuth / CSRF checks (defaults to `http://localhost:3000`) | `https://your-domain.example.com` |
 | `DISABLE_HMR` | Disables Vite HMR and file watching when set to `true` (`vite.config.ts`) | Optional | `false` |
 
-### PostgreSQL Database (not currently listed in `.env.example`)
+### PostgreSQL Database
 
 | Variable | Purpose | Required | Example Value |
 | --- | --- | --- | --- |
@@ -392,8 +385,8 @@ See [`.env.example`](.env.example) for the starter template. Variables below are
 | `SQL_DB_NAME` | PostgreSQL database name | Required | `maintaineros` |
 | `SQL_USER` | Runtime database user (`src/db/index.ts`) | Required | `maintaineros` |
 | `SQL_PASSWORD` | Runtime database password (`src/db/index.ts`) | Required | `your_db_password_here` |
-| `SQL_ADMIN_USER` | Schema migration user (`src/db/drizzle.config.ts`) | Required for `drizzle-kit push` | `postgres` |
-| `SQL_ADMIN_PASSWORD` | Schema migration password (`src/db/drizzle.config.ts`) | Required for `drizzle-kit push` | `your_admin_password_here` |
+| `SQL_ADMIN_USER` | Schema migration user (`src/db/drizzle.config.ts`; falls back to `SQL_USER`) | Optional | `postgres` |
+| `SQL_ADMIN_PASSWORD` | Schema migration password (`src/db/drizzle.config.ts`; falls back to `SQL_PASSWORD`) | Optional | `your_admin_password_here` |
 
 ### GitHub Integration
 
@@ -475,21 +468,21 @@ Reference: [Validating webhook deliveries — GitHub Docs](https://docs.github.c
 
 | Command | Action |
 | --- | --- |
-| `npm run dev` | Starts Express + Vite dev middleware via `tsx server.ts` on port `3000` |
-| `npm run build` | Builds the React SPA into `dist/` via `vite build` |
-| `npm start` | Runs the server via `tsx server.ts` |
-| `npm run preview` | Serves the Vite production build preview (`vite preview`) |
-| `npm run lint` | Runs TypeScript type checking (`tsc --noEmit`) |
-| `npm test` | Runs Vitest unit tests (`vitest run`) |
-| `npm run clean` | Removes `dist/` and `server.js` |
+| `bun run dev` | Starts Express + Vite dev middleware via `tsx server.ts` on port `3000` |
+| `bun run build` | Builds the React SPA into `dist/` via `vite build` |
+| `bun run start` | Runs the server via `tsx server.ts` |
+| `bun run preview` | Serves the Vite production build preview (`vite preview`) |
+| `bun run lint` | Runs TypeScript type checking (`tsc --noEmit`) |
+| `bun test` / `bun run test` | Runs unit tests (Bun test runner or Vitest) |
+| `bun run clean` | Removes `dist/` and `server.js` |
 
 ### Code Organization & Formatting
 
 - Server API routes live in `server.ts`, mounted under `/api/v1` with Zod input validation and `requireAuth`.
-- Pure intelligence modules live in `src/server/intelligence/` so they can be unit tested directly without a database or network.
+- Pure intelligence modules live in `src/server/intelligence/` and security helpers in `src/server/security.ts` so they can be unit tested directly without a database or network.
 - Database schema and query helpers live in `src/db/`.
 - React components live in `src/components/` with shared types in `src/types.ts`.
-- **Linting & Formatting:** `npm run lint` currently executes TypeScript type checking (`tsc --noEmit`). ESLint and Prettier are not currently installed or configured in this repository; please match existing TypeScript and Tailwind conventions.
+- **Linting & Formatting:** `bun run lint` currently executes TypeScript type checking (`tsc --noEmit`). ESLint and Prettier are not currently installed or configured in this repository; please match existing TypeScript and Tailwind conventions.
 
 ### API Documentation
 
@@ -509,9 +502,9 @@ Contributions are welcome. Please review [`CONTRIBUTING.md`](CONTRIBUTING.md) an
 3. **Make focused changes**, adding unit tests in `tests/` for any new intelligence rules, analytics formulas, or security helpers.
 4. **Verify before pushing:**
    ```bash
-   npm run lint
-   npm test
-   npm run build
+   bun run lint
+   bun test
+   bun run build
    ```
 5. **Update documentation** (`README.md`, `docs/openapi.yaml`, or `docs/architecture.md`) when adding endpoints, env vars, or behavior.
 6. **Open a Pull Request** using [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md).
@@ -531,11 +524,10 @@ Issues labeled `good first issue`, `help wanted`, and `documentation` are recomm
 - Rate-limit-aware GitHub repository sync pipeline and HMAC-SHA256 idempotent webhook receiver.
 - Deterministic Issue Intelligence, Duplicate Detection, Pull Request Risk Analysis, Contributor Onboarding, Health Analytics (with CSV/JSON export), Release Checklists/Drafts, Dry-Run Automations, Deduplicated Notifications, and Audit Logging.
 - Provider-independent optional AI adapter (local deterministic default + consent-gated Gemini, OpenAI, Anthropic, and Ollama adapters).
-- Vitest unit test suite (9 tests), Dockerfile, docker-compose.yml, GitHub Actions CI workflow, and community templates.
+- Unit test suites (`tests/intelligence.test.ts` and `tests/security-and-auth.test.ts`), non-root Bun-enabled Dockerfile, aligned `docker-compose.yml`, least-privilege GitHub Actions CI workflow (typecheck, tests, build, dependency audit, and secret scan), and community templates.
 
 ### In Progress
 
-- Aligning `Dockerfile` and `.github/workflows/ci.yml` lockfile handling (`bun.lock` vs. `package-lock.json`).
 - Expanding `docs/openapi.yaml` to cover all implemented `/api/v1/*`, OAuth, and repository sub-routes.
 - Adding real application UI screenshots under `docs/screenshots/`.
 
@@ -561,7 +553,7 @@ Please review [`SECURITY.md`](SECURITY.md) for the full vulnerability disclosure
 - **Authentication & Authorization:** Every `/api/v1/*` endpoint verifies a Firebase ID token via `firebase-admin` and scopes database reads/writes strictly to the authenticated user.
 - **Webhook & OAuth Protection:** Webhooks validate `X-Hub-Signature-256` with `crypto.timingSafeEqual` and deduplicate by `X-GitHub-Delivery`. OAuth popups use single-use browser-bound CSRF state nonces, `HttpOnly; Secure; SameSite=None` cookies, exact `Origin` checks on logout, and strict same-origin `postMessage` validation.
 - **Data Handling & AI Safety:** Queries use Drizzle ORM parameterization. External AI summarization is opt-in only, wraps repository text inside `<untrusted_repository_content>` tags, and sends `store: false` on Gemini Interactions API requests. Users can disconnect repositories or permanently delete their workspace data at any time.
-- **Known Self-Hosting Caveat:** GitHub OAuth sessions and mutation rate-limit buckets are currently stored in process memory and reset on server restart.
+- **Known Self-Hosting Caveats:** GitHub OAuth sessions and bounded mutation rate-limit buckets are stored in process memory and reset on server restart. An upstream moderate advisory in `drizzle-kit` → `@esbuild-kit/core-utils` → `esbuild@~0.18.20` affects only the migration dev CLI, not the runtime server.
 
 ---
 
@@ -573,11 +565,10 @@ MaintainerOS is licensed under the **Apache License 2.0**. See [`LICENSE`](LICEN
 
 ## Community
 
-Replace `<OWNER>/<REPO>` with your published GitHub repository path:
-
-- **Issues & Bug Reports:** `https://github.com/<OWNER>/<REPO>/issues`
-- **Pull Requests:** `https://github.com/<OWNER>/<REPO>/pulls`
-- **Discussions:** `https://github.com/<OWNER>/<REPO>/discussions` *(if enabled on the repository)*
+- **Repository:** [`Saketsasanka30/MaintainerOS`](https://github.com/Saketsasanka30/MaintainerOS)
+- **Issues & Bug Reports:** [GitHub Issues](https://github.com/Saketsasanka30/MaintainerOS/issues)
+- **Pull Requests:** [GitHub Pull Requests](https://github.com/Saketsasanka30/MaintainerOS/pulls)
+- **Discussions:** [GitHub Discussions](https://github.com/Saketsasanka30/MaintainerOS/discussions) *(if enabled on the repository)*
 - **Contribution Guidelines:** [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - **Code of Conduct:** [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
 - **Security Policy:** [`SECURITY.md`](SECURITY.md)
